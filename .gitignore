@@ -1,0 +1,15 @@
+# Dependencies & build outputs
+node_modules/
+web-pwa/dist/
+web-pwa/.certs/
+ios-native/build/
+ios-native/dist/
+ios-native/Payload/
+ios-native/*.xcodeproj/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local

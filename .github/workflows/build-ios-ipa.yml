@@ -1,0 +1,78 @@
+name: Build Lumina Camera iOS (.ipa)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/build-ios-ipa.yml'
+
+jobs:
+  build-ipa:
+    name: Compile iOS App & Package Unsigned .ipa
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Ensure AppIcon is exact 1024x1024 PNG
+        run: |
+          ICON_DIR="ios-native/Resources/Assets.xcassets/AppIcon.appiconset"
+          if [ -f "$ICON_DIR/AppIcon.png" ]; then
+            sips -s format png -z 1024 1024 "$ICON_DIR/AppIcon.png" --out "$ICON_DIR/AppIcon.png" >/dev/null
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate LuminaCamera.xcodeproj
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app (iOS arm64)
+        working-directory: ios-native
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LuminaCamera.xcodeproj \
+            -scheme LuminaCamera \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package Payload into LuminaCamera.ipa
+        working-directory: ios-native
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/LuminaCamera.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: LuminaCamera.app not found at $APP_PATH"
+            ls -la build/Build/Products/ || true
+            exit 1
+          fi
+          rm -rf dist Payload
+          mkdir -p Payload dist
+          cp -R "$APP_PATH" Payload/
+          zip -qry dist/LuminaCamera.ipa Payload
+          ls -lh dist/LuminaCamera.ipa
+
+      - name: Upload LuminaCamera.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaCamera-iOS-IPA
+          path: ios-native/dist/LuminaCamera.ipa
+          retention-days: 30

@@ -14,7 +14,12 @@ final class CameraCoordinator {
     private let visionEngine = VisionTrackingEngine()
     private let deepSeekService = DeepSeekVisionService()
 
-    var photographer: PhotographerId = .romy
+    var photographer: PhotographerId = .romy {
+        didSet {
+            poses = DeepSeekVisionService.offlinePoseSuggestions(for: photographer)
+            activePoseIndex = 0
+        }
+    }
     var stage: GuidanceStage = .standby
     var zoom: Double = 1.0
     var tracking = SubjectTrackingState()
@@ -30,6 +35,20 @@ final class CameraCoordinator {
     var shutterFlash = false
     var photos: [CapturedShot] = []
     var cameraPermission: AVAuthorizationStatus = .notDetermined
+
+    // Film Filter & AI Pose Coach state
+    var activeFilter: FilmFilterId = .original
+    var filterIntensity: Double = 0.78
+    var aiRecommendedFilter: FilmFilterId?
+    var poses: [PoseSuggestion] = DeepSeekVisionService.offlinePoseSuggestions(for: .romy)
+    var activePoseIndex: Int = 0
+    var posesLoading = false
+    var showPoseSilhouette = false
+
+    var activePose: PoseSuggestion? {
+        guard poses.indices.contains(activePoseIndex) else { return nil }
+        return poses[activePoseIndex]
+    }
 
     private var steadyStartDate: Date?
     private var liveLoopTask: Task<Void, Never>?
@@ -137,6 +156,17 @@ final class CameraCoordinator {
                 )
                 analysis = result
                 activePlanIndex = 0
+                if !result.poses.isEmpty {
+                    poses = result.poses
+                    activePoseIndex = 0
+                }
+                if let recFilter = result.plans.first?.recommendedFilter {
+                    aiRecommendedFilter = recFilter
+                    if activeFilter == .original {
+                        activeFilter = recFilter
+                        filterIntensity = 0.72
+                    }
+                }
                 beginAlignment(forIndex: 0)
 
                 planToastText = "\(photographer.name) 的 \(result.plans.count) 种拍法"
@@ -153,8 +183,45 @@ final class CameraCoordinator {
         guard let plans = analysis?.plans, plans.indices.contains(index) else { return }
         lightHaptic.impactOccurred()
         activePlanIndex = index
+        if let rec = plans[index].recommendedFilter {
+            aiRecommendedFilter = rec
+        }
         beginAlignment(forIndex: index)
         voiceCoach.speak("已切换到\(plans[index].title)，移动手机让两个圆环重合", enabled: settings.voiceGuidance, force: true)
+    }
+
+    func refreshPoses() {
+        guard !posesLoading else { return }
+        posesLoading = true
+        lightHaptic.impactOccurred()
+        Task {
+            defer { posesLoading = false }
+            do {
+                guard let frameImage = cameraEngine.snapshotCurrentFrame() else {
+                    poses = DeepSeekVisionService.offlinePoseSuggestions(for: photographer, offset: poses.count + 1)
+                    activePoseIndex = 0
+                    return
+                }
+                let result = try await deepSeekService.generatePoseSuggestions(
+                    image: frameImage,
+                    photographer: photographer,
+                    settings: settings,
+                    previousTitles: poses.map(\.title)
+                )
+                poses = result.poses
+                activePoseIndex = 0
+                if let rec = result.recommendedFilter {
+                    aiRecommendedFilter = rec
+                }
+            } catch {
+                errorMessage = "姿势建议刷新失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func speakPoseCallout(_ pose: PoseSuggestion) {
+        lightHaptic.impactOccurred()
+        voiceCoach.speak(pose.voiceCallout, enabled: true, force: true)
     }
 
     func capturePhoto() {
@@ -167,9 +234,14 @@ final class CameraCoordinator {
 
         Task {
             do {
-                let rawImage = try await cameraEngine.captureHighResPhoto()
+                let rawCaptured = try await cameraEngine.captureHighResPhoto()
+                let filteredImage = FilmFilterEngine.apply(
+                    filter: activeFilter,
+                    intensity: filterIntensity,
+                    to: rawCaptured
+                )
                 let framedImage = PhotoFrameRenderer.render(
-                    image: rawImage,
+                    image: filteredImage,
                     style: settings.frameStyle,
                     enabled: settings.watermarkFrame,
                     signature: settings.watermarkSignature,
@@ -177,7 +249,7 @@ final class CameraCoordinator {
                     planTitle: activePlan?.title,
                     photographerName: photographer.name
                 )
-                guard let rawData = rawImage.jpegData(compressionQuality: 0.95),
+                guard let rawData = filteredImage.jpegData(compressionQuality: 0.95),
                       let framedData = framedImage.jpegData(compressionQuality: 0.95) else { return }
 
                 let shot = CapturedShot(

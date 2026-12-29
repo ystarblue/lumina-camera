@@ -39,10 +39,17 @@ struct CameraPreviewRepresentable: UIViewRepresentable {
 }
 
 struct CameraView: View {
+    enum ActiveDrawer {
+        case none
+        case filter
+        case pose
+    }
+
     @State private var coordinator = CameraCoordinator()
     @State private var showSettings = false
     @State private var showPlanPicker = false
     @State private var showGallery = false
+    @State private var activeDrawer: ActiveDrawer = .none
 
     private let zoomPresets: [Double] = [0.5, 1.0, 1.5, 2.0, 4.0]
 
@@ -137,9 +144,25 @@ struct CameraView: View {
 
     private var viewfinderSection: some View {
         GeometryReader { geo in
+            let previewParams = FilmFilterEngine.previewParams(
+                for: coordinator.activeFilter,
+                intensity: coordinator.filterIntensity
+            )
             ZStack {
                 CameraPreviewRepresentable(session: coordinator.cameraEngine.session) { pt in
                     coordinator.cameraEngine.focus(at: pt)
+                }
+                .saturation(previewParams.saturation)
+                .contrast(previewParams.contrast)
+                .brightness(previewParams.brightness)
+
+                FilmFilterLiveOverlayView(
+                    filter: coordinator.activeFilter,
+                    intensity: coordinator.filterIntensity
+                )
+
+                if coordinator.showPoseSilhouette, let pose = coordinator.activePose {
+                    PoseSilhouetteOverlayView(type: pose.silhouette, title: pose.title)
                 }
 
                 if coordinator.settings.showGrid && coordinator.stage != .aligning {
@@ -170,14 +193,16 @@ struct CameraView: View {
                     RainbowLockFrameView(rect: plan.targetRect)
                         .id("\(plan.id)-\(coordinator.activePlanIndex)")
 
-                    LiveVerificationOverlayView(
-                        verification: coordinator.liveVerification,
-                        checking: coordinator.liveChecking,
-                        continuousEnabled: coordinator.settings.continuousLiveCheck,
-                        showOkStamp: coordinator.showOkStamp,
-                        onToggleContinuous: { coordinator.settings.continuousLiveCheck.toggle() },
-                        onRefreshNow: { coordinator.runLiveVerificationNow() }
-                    )
+                    if activeDrawer == .none {
+                        LiveVerificationOverlayView(
+                            verification: coordinator.liveVerification,
+                            checking: coordinator.liveChecking,
+                            continuousEnabled: coordinator.settings.continuousLiveCheck,
+                            showOkStamp: coordinator.showOkStamp,
+                            onToggleContinuous: { coordinator.settings.continuousLiveCheck.toggle() },
+                            onRefreshNow: { coordinator.runLiveVerificationNow() }
+                        )
+                    }
                 }
 
                 // Top floating Romy / Nick prompt pill
@@ -218,7 +243,7 @@ struct CameraView: View {
                 }
 
                 // Distance check card
-                if coordinator.stage == .distanceCheck {
+                if coordinator.stage == .distanceCheck && activeDrawer == .none {
                     VStack {
                         Spacer()
                         DistanceGuidanceCardView(
@@ -228,6 +253,27 @@ struct CameraView: View {
                             onForceAnalyze: { coordinator.startDeepSeekAnalysis() }
                         )
                         .padding(.horizontal, 14)
+                        .padding(.bottom, 54)
+                    }
+                }
+
+                // Floating Film Filter / AI Pose Coach Drawers
+                if activeDrawer == .filter {
+                    VStack {
+                        Spacer()
+                        FilterStripDrawerView(coordinator: coordinator) {
+                            activeDrawer = .none
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 54)
+                    }
+                } else if activeDrawer == .pose {
+                    VStack {
+                        Spacer()
+                        PoseCoachDrawerView(coordinator: coordinator) {
+                            activeDrawer = .none
+                        }
+                        .padding(.horizontal, 12)
                         .padding(.bottom, 54)
                     }
                 }
@@ -301,62 +347,124 @@ struct CameraView: View {
 
     private var bottomDeck: some View {
         VStack(spacing: 14) {
-            // Contextual pill row
-            Group {
-                if coordinator.stage != .standby, let analysis = coordinator.analysis {
-                    Button {
-                        showPlanPicker = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                                .foregroundStyle(.yellow)
-                            Text("切换构图方案")
-                            Text("\(coordinator.activePlanIndex + 1)/\(analysis.plans.count)")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.white.opacity(0.15), in: Capsule())
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                } else if coordinator.stage == .standby {
+            // Contextual pill row: [滤镜] [Center Mode / Plans] [姿势]
+            HStack(spacing: 8) {
+                Button {
+                    activeDrawer = (activeDrawer == .filter) ? .none : .filter
+                } label: {
                     HStack(spacing: 4) {
-                        ForEach(PhotographerId.allCases) { pid in
-                            let selected = coordinator.photographer == pid
-                            Button {
-                                coordinator.photographer = pid
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(pid.avatarAssetName)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 18, height: 18)
-                                        .clipShape(Circle())
-                                    Text(pid.modeLabel)
-                                        .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "camera.filters")
+                            .font(.system(size: 11.5))
+                        Text(coordinator.activeFilter == .original ? "滤镜" : coordinator.activeFilter.name)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(activeDrawer == .filter || coordinator.activeFilter != .original ? .yellow : .white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        activeDrawer == .filter || coordinator.activeFilter != .original
+                            ? Color.yellow.opacity(0.16)
+                            : Color.white.opacity(0.08),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(
+                            activeDrawer == .filter || coordinator.activeFilter != .original
+                                ? Color.yellow.opacity(0.5)
+                                : Color.white.opacity(0.14),
+                            lineWidth: 1
+                        )
+                    )
+                }
+
+                Spacer(minLength: 0)
+
+                Group {
+                    if coordinator.stage != .standby, let analysis = coordinator.analysis {
+                        Button {
+                            showPlanPicker = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .foregroundStyle(.yellow)
+                                Text("构图方案")
+                                Text("\(coordinator.activePlanIndex + 1)/\(analysis.plans.count)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.white.opacity(0.15), in: Capsule())
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2)
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        }
+                    } else if coordinator.stage == .standby {
+                        HStack(spacing: 3) {
+                            ForEach(PhotographerId.allCases) { pid in
+                                let selected = coordinator.photographer == pid
+                                Button {
+                                    coordinator.photographer = pid
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(pid.avatarAssetName)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 16, height: 16)
+                                            .clipShape(Circle())
+                                        Text(pid.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                    }
+                                    .foregroundStyle(selected ? .black : .white.opacity(0.72))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? Color.white : Color.clear, in: Capsule())
                                 }
-                                .foregroundStyle(selected ? .black : .white.opacity(0.72))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(selected ? Color.white : Color.clear, in: Capsule())
                             }
                         }
+                        .padding(3)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                    } else {
+                        Text(coordinator.stage == .analyzing ? "AI 解读场景中…" : "调整机位距离")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.55))
                     }
-                    .padding(4)
-                    .background(Color.white.opacity(0.08), in: Capsule())
-                } else {
-                    Text(coordinator.stage == .analyzing ? "DeepSeek 视觉大师正在解读场景…" : "请按提示调整拍摄距离")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.55))
-                        .frame(height: 32)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    activeDrawer = (activeDrawer == .pose) ? .none : .pose
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "figure.stand")
+                            .font(.system(size: 11.5))
+                        Text("姿势")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(activeDrawer == .pose || coordinator.showPoseSilhouette ? .yellow : .white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        activeDrawer == .pose || coordinator.showPoseSilhouette
+                            ? Color.yellow.opacity(0.16)
+                            : Color.white.opacity(0.08),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(
+                            activeDrawer == .pose || coordinator.showPoseSilhouette
+                                ? Color.yellow.opacity(0.5)
+                                : Color.white.opacity(0.14),
+                            lineWidth: 1
+                        )
+                    )
                 }
             }
+            .padding(.horizontal, 16)
 
             // 3-Column Shutter Row
             HStack {

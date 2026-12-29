@@ -2,6 +2,84 @@ import Foundation
 import CoreGraphics
 import Observation
 
+enum FilmFilterId: String, CaseIterable, Identifiable, Codable {
+    case original = "original"
+    case cleanGray = "clean-gray"
+    case classicChrome = "classic-chrome"
+    case warmFilm = "warm-film"
+    case airySoft = "airy-soft"
+    case noirCinema = "noir-cinema"
+    case tealAmber = "teal-amber"
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .original: return "原图"
+        case .cleanGray: return "极简冷灰"
+        case .classicChrome: return "富士胶片"
+        case .warmFilm: return "日落暖棕"
+        case .airySoft: return "清透日系"
+        case .noirCinema: return "黑金电影"
+        case .tealAmber: return "青橙夜色"
+        }
+    }
+
+    var englishName: String {
+        switch self {
+        case .original: return "Original"
+        case .cleanGray: return "Clean Gray"
+        case .classicChrome: return "Classic NC"
+        case .warmFilm: return "Warm Film"
+        case .airySoft: return "Airy Soft"
+        case .noirCinema: return "Noir B&W"
+        case .tealAmber: return "Teal & Amber"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .original: return "纯净直出，还原原生光影色彩"
+        case .cleanGray: return "低饱和杂志高级灰，咖啡馆与极简人像绝配"
+        case .classicChrome: return "克制暖高光与柔和暗部，经典胶片层次感"
+        case .warmFilm: return "焦糖黄金时刻暖调，柔和复古人像氛围"
+        case .airySoft: return "通透提亮肤色，清新干净的氧气日系感"
+        case .noirCinema: return "深邃高对比黑白纪实，极具情绪张力"
+        case .tealAmber: return "电影级冷暖撞色，适合夜景与室内暖灯"
+        }
+    }
+
+    static func fromMood(_ mood: String?) -> FilmFilterId {
+        guard let m = mood?.lowercased() else { return .cleanGray }
+        if m.contains("noir") || m.contains("bw") || m.contains("mono") { return .noirCinema }
+        if m.contains("warm") || m.contains("sunset") { return .warmFilm }
+        if m.contains("chrome") || m.contains("fuji") || m.contains("film") { return .classicChrome }
+        if m.contains("airy") || m.contains("soft") || m.contains("fresh") { return .airySoft }
+        if m.contains("teal") || m.contains("night") { return .tealAmber }
+        if m.contains("gray") || m.contains("clean") || m.contains("minimal") { return .cleanGray }
+        return .classicChrome
+    }
+}
+
+enum PoseSilhouetteType: String, Codable, Equatable {
+    case seatedChin = "seated-chin"
+    case standingSide = "standing-side"
+    case lookBack = "look-back"
+    case leanWall = "lean-wall"
+    case tableInteract = "table-interact"
+}
+
+struct PoseSuggestion: Codable, Identifiable, Equatable {
+    var id: String
+    var title: String
+    var moodTag: String
+    var handCue: String
+    var gazeCue: String
+    var bodyCue: String
+    var voiceCallout: String
+    var silhouette: PoseSilhouetteType
+}
+
 enum PhotographerId: String, CaseIterable, Identifiable, Codable {
     case romy
     case nick
@@ -104,6 +182,7 @@ struct CompositionPlan: Codable, Identifiable, Equatable {
     var photographerNote: String
     var voiceScript: String
     var colorMood: String?
+    var recommendedFilter: FilmFilterId?
 }
 
 struct DeepSeekAnalysisResult: Equatable {
@@ -118,6 +197,7 @@ struct DeepSeekAnalysisResult: Equatable {
     var subjectLabel: String
     var subjectBox: NormalizedRect
     var plans: [CompositionPlan]
+    var poses: [PoseSuggestion]
 }
 
 struct SubjectTrackingState: Equatable {
